@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pharma SQL Agent · ask US drug data in plain English</title>
+<meta name="description" content="A text-to-SQL GenAI agent over public FDA Orange Book and Medicare Part D data. Shows its SQL, checks it, and answers only from the returned rows." />
+<style>
+  :root { --bg:#09090b; --panel:#18181b; --line:#27272a; --text:#f4f4f5; --muted:#a1a1aa; --accent:#34d399; --warn:#fbbf24; --bad:#f87171; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 48px 20px 80px; }
+  h1 { font-size: 34px; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .lede { color: var(--muted); max-width: 720px; margin: 0 0 8px; }
+  .by { font-size: 13px; color: var(--muted); }
+  a { color: var(--accent); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin: 28px 0 14px; }
+  .chip { background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:999px; padding:6px 12px; font-size:13px; cursor:pointer; }
+  .chip:hover { border-color: var(--accent); }
+  form { display:flex; gap:10px; }
+  input { flex:1; background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:10px; padding:12px 14px; font-size:15px; outline:none; }
+  input:focus { border-color: var(--accent); }
+  button.go { background:var(--accent); color:#052e1c; border:0; border-radius:10px; padding:0 20px; font-weight:600; cursor:pointer; }
+  button.go:disabled { opacity:.5; cursor:default; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; margin-top:22px; }
+  .q { font-weight:600; margin-bottom:12px; }
+  .steps { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px; }
+  .step { font-size:12px; padding:3px 10px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  .step.on { border-color: var(--accent); color: var(--accent); }
+  .step.warn { border-color: var(--warn); color: var(--warn); }
+  .step.bad { border-color: var(--bad); color: var(--bad); }
+  .answer { white-space: pre-wrap; font-size: 16px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  details { margin-top: 14px; }
+  summary { cursor:pointer; color: var(--muted); font-size: 13px; }
+  pre { background:#0c0c0e; border:1px solid var(--line); border-radius:10px; padding:12px; overflow-x:auto; font-size:13px; white-space:pre-wrap; }
+  .tablewrap { overflow-x:auto; max-height: 340px; border:1px solid var(--line); border-radius:10px; margin-top:8px; }
+  table { border-collapse: collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { position: sticky; top:0; background:#111113; color:var(--muted); font-weight:600; }
+  .error { color: var(--bad); }
+  .how { margin-top: 48px; color: var(--muted); font-size: 14px; }
+  .how ol { padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pharma SQL Agent</h1>
+  <p class="lede">Ask questions about US drugs in plain English. The agent writes SQL over public FDA Orange Book and Medicare Part D data. Code checks the SQL and runs it read-only, and the answer is written only from the rows the query returns.</p>
+  <p class="by">Built by <a href="https://yashwardhan-portfolio.onrender.com" target="_blank" rel="noreferrer">Yashwardhan D</a> · <a href="https://github.com/yashbo/pharma-sql-agent" target="_blank" rel="noreferrer">source</a></p>
+
+  <div class="chips" id="chips"></div>
+  <form id="form">
+    <input id="q" maxlength="500" placeholder="e.g. Which brands over $1B in Part D spend have no generic yet?" autocomplete="off" />
+    <button class="go" id="go">Ask</button>
+  </form>
+
+  <div id="out"></div>
+
+  <section class="how">
+    <strong>How it works</strong>
+    <ol>
+      <li><b>Plan:</b> Claude classifies the intent (data question, schema question, or off-topic) and writes one SQLite SELECT, using a hand-written schema guide and few-shot examples.</li>
+      <li><b>Guard:</b> the SQL is parsed with sqlglot and rejected unless it is a single SELECT over the 5 known tables. A row limit is added, and the database is opened read-only with an engine-level authorizer.</li>
+      <li><b>Run and repair:</b> the query runs with a 5-second timeout. If it fails, the error goes back to the model once for a fix.</li>
+      <li><b>Answer:</b> a second call writes the answer from the returned rows only, and the SQL and rows stay visible so you can check them.</li>
+    </ol>
+    <p>Data: FDA Orange Book (products, patents, exclusivities), FDA Paragraph IV challenge list, and CMS Medicare Part D spending 2011–2024. Biologics such as Humira are not in the Orange Book. This is a demo, not medical, legal or investment advice.</p>
+  </section>
+</main>
+
+<script>
+const out = document.getElementById("out");
+const input = document.getElementById("q");
+const go = document.getElementById("go");
+let previous = null;
+
+fetch("/api/examples").then(r => r.json()).then(list => {
+  const chips = document.getElementById("chips");
+  list.forEach(text => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button"; b.textContent = text;
+    b.onclick = () => { input.value = text; ask(text); };
+    chips.appendChild(b);
+  });
+});
+
+document.getElementById("form").addEventListener("submit", e => { e.preventDefault(); ask(input.value); });
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function renderTable(columns, rows) {
+  const wrap = el("div", "tablewrap");
+  const t = el("table");
+  const head = el("tr");
+  columns.forEach(c => head.appendChild(el("th", "", c)));
+  t.appendChild(head);
+  rows.forEach(r => {
+    const tr = el("tr");
+    r.forEach(v => tr.appendChild(el("td", "", v === null ? "" : (typeof v === "number" ? v.toLocaleString() : String(v)))));
+    t.appendChild(tr);
+  });
+  wrap.appendChild(t);
+  return wrap;
+}
+
+async function ask(text) {
+  const question = text.trim();
+  if (question.length < 3 || go.disabled) return;
+  go.disabled = true;
+
+  const card = el("div", "card");
+  card.appendChild(el("div", "q", question));
+  const steps = el("div", "steps");
+  const s = {};
+  ["Plan", "Guard", "Run", "Answer"].forEach(name => { s[name] = el("span", "step", name); steps.appendChild(s[name]); });
+  card.appendChild(steps);
+  const answer = el("div", "answer", "Thinking…");
+  card.appendChild(answer);
+  const details = el("details");
+  details.appendChild(el("summary", "", "SQL and results"));
+  card.appendChild(details);
+  out.prepend(card);
+
+  let gotAnswer = false, lastSql = "";
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, previous }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "plan") {
+          s.Plan.className = "step on";
+          if (ev.reasoning) details.appendChild(el("p", "muted", ev.reasoning));
+          lastSql = ev.sql;
+        } else if (ev.type === "repair") {
+          s.Guard.className = "step warn"; s.Guard.textContent = "Repairing";
+          details.appendChild(el("p", "muted", "First query failed: " + ev.error));
+        } else if (ev.type === "result") {
+          s.Guard.className = "step on"; s.Guard.textContent = "Guard";
+          s.Run.className = "step on";
+          lastSql = ev.sql;
+          details.appendChild(el("pre", "", ev.sql));
+          details.appendChild(el("p", "muted", `${ev.rows.length} row(s)${ev.truncated ? " (truncated)" : ""} in ${ev.elapsed_ms} ms`));
+          if (ev.rows.length) details.appendChild(renderTable(ev.columns, ev.rows));
+          answer.textContent = "";
+        } else if (ev.type === "answer") {
+          if (!gotAnswer) { answer.textContent = ""; gotAnswer = true; }
+          s.Answer.className = "step on";
+          answer.textContent += ev.text;
+        } else if (ev.type === "error") {
+          s.Run.className = "step bad";
+          answer.textContent = ev.message; answer.classList.add("error");
+        }
+      }
+    }
+    previous = lastSql ? { question, sql: lastSql } : null;
+  } catch (err) {
+    answer.textContent = err.message || "Something went wrong."; answer.classList.add("error");
+  } finally {
+    go.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
