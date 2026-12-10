@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import agent, ratelimit
@@ -50,6 +51,12 @@ def setup_function():
     ratelimit.reset()
 
 
+@pytest.fixture(autouse=True)
+def fake_key(monkeypatch, request):
+    if request.node.name != "test_missing_key_message":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+
 def test_index_and_examples():
     assert client.get("/").status_code == 200
     assert len(client.get("/api/examples").json()) >= 3
@@ -98,9 +105,6 @@ def test_rate_limit(monkeypatch):
 
 
 def test_missing_key_message(monkeypatch):
-    async def boom(*a, **k):
-        raise TypeError("Could not resolve authentication method")
-
-    monkeypatch.setattr(agent, "make_plan", boom)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     ev = events(client.post("/api/ask", json={"question": "anything"}))
     assert ev[0]["type"] == "error" and "API key" in ev[0]["message"]

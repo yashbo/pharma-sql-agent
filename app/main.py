@@ -1,4 +1,6 @@
 import json
+import logging
+import os
 from pathlib import Path
 
 import anthropic
@@ -11,6 +13,7 @@ from . import ratelimit
 from .agent import ask
 from .schema import SCHEMA_DOC
 
+log = logging.getLogger("pharma_sql_agent")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 EXAMPLES = [
@@ -62,14 +65,19 @@ async def ask_endpoint(req: AskRequest, request: Request):
         return JSONResponse({"detail": why}, status_code=429)
 
     async def events():
+        if not os.getenv("ANTHROPIC_API_KEY"):
+            yield json.dumps({"type": "error", "message": "The demo isn't configured with an API key yet."}) + "\n"
+            return
         try:
             async for event in ask(req.question, req.previous.model_dump() if req.previous else None):
                 yield json.dumps(event, default=str) + "\n"
-        except (anthropic.AuthenticationError, TypeError):
-            yield json.dumps({"type": "error", "message": "The demo isn't configured with an API key yet."}) + "\n"
+        except anthropic.AuthenticationError:
+            log.exception("authentication failed")
+            yield json.dumps({"type": "error", "message": "The demo's API key was rejected."}) + "\n"
         except anthropic.RateLimitError:
             yield json.dumps({"type": "error", "message": "The model is busy. Please retry in a minute."}) + "\n"
-        except anthropic.APIError:
+        except Exception:
+            log.exception("ask failed")
             yield json.dumps({"type": "error", "message": "Something went wrong reaching the model. Please retry."}) + "\n"
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
