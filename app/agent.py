@@ -5,19 +5,16 @@ and runs it read-only, and the final answer is written only from the returned ro
 """
 
 import json
-import os
 from collections.abc import AsyncIterator
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel, Field
 
 from .db import QueryError, QueryResult, run_query
+from .llm import get_llm
 from .schema import FEW_SHOT, SCHEMA_DOC
 from .sql_guard import UnsafeSQL, check_sql
 
-MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ANSWER_ROWS = 50  # rows shown to the model when writing the answer
 
 
@@ -32,23 +29,17 @@ class Plan(BaseModel):
 
 _examples = "\n\n".join(f"Q: {e['question']}\nSQL: {e['sql']}" for e in FEW_SHOT)
 
-PLANNER_SYSTEM = [
-    {
-        "type": "text",
-        "text": (
-            "You turn questions about US drug data into one SQLite SELECT query.\n"
-            "Rules:\n"
-            "- Use only the tables and columns in the schema. Never write to the database.\n"
-            "- Prefer explicit column lists, readable aliases, and ORDER BY for ranked questions.\n"
-            "- Add LIMIT 50 or less unless the user asks for everything.\n"
-            "- Match names case-insensitively (UPPER(...) or LIKE) since users type mixed case.\n"
-            "- If the question is ambiguous, pick the most common reading and say so in reasoning.\n"
-            "- Questions about anything other than this data are out_of_scope: reply politely and suggest an example question.\n\n"
-            f"<schema>\n{SCHEMA_DOC}</schema>\n\n<examples>\n{_examples}\n</examples>"
-        ),
-        "cache_control": {"type": "ephemeral"},
-    }
-]
+PLANNER_SYSTEM = (
+    "You turn questions about US drug data into one SQLite SELECT query.\n"
+    "Rules:\n"
+    "- Use only the tables and columns in the schema. Never write to the database.\n"
+    "- Prefer explicit column lists, readable aliases, and ORDER BY for ranked questions.\n"
+    "- Add LIMIT 50 or less unless the user asks for everything.\n"
+    "- Match names case-insensitively (UPPER(...) or LIKE) since users type mixed case.\n"
+    "- If the question is ambiguous, pick the most common reading and say so in reasoning.\n"
+    "- Questions about anything other than this data are out_of_scope: reply politely and suggest an example question.\n\n"
+    f"<schema>\n{SCHEMA_DOC}</schema>\n\n<examples>\n{_examples}\n</examples>"
+)
 
 ANSWER_SYSTEM = (
     "You explain SQL query results about US drug data to a non-technical user. "
@@ -58,16 +49,6 @@ ANSWER_SYSTEM = (
     "If the rows were truncated, say the answer covers the first rows only."
 )
 
-_client: anthropic.AsyncAnthropic | None = None
-
-
-def get_client() -> anthropic.AsyncAnthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.AsyncAnthropic()
-    return _client
-
-
 async def make_plan(question: str, previous: dict | None = None, feedback: str | None = None) -> Plan:
     content = ""
     if previous:
@@ -75,19 +56,10 @@ async def make_plan(question: str, previous: dict | None = None, feedback: str |
     content += f"Question: {question}"
     if feedback:
         content += f"\n\nYour previous SQL failed: {feedback}\nFix it and return a corrected plan."
-    response = await get_client().beta.messages.parse(
-        model=MODEL,
-        max_tokens=4096,
-        system=PLANNER_SYSTEM,
-        messages=[{"role": "user", "content": content}],
-        output_format=Plan,
-        output_config={"effort": "low"},
-        betas=[FALLBACK_BETA],
-        fallbacks="default",
-    )
-    if response.stop_reason == "refusal" or response.parsed_output is None:
+    plan = await get_llm().plan(PLANNER_SYSTEM, content, Plan)
+    if plan is None:
         return Plan(intent="out_of_scope", reasoning="", sql="", reply="Sorry, I can't help with that question.")
-    return response.parsed_output
+    return plan
 
 
 def _guarded_run(sql: str) -> tuple[str, QueryResult]:
@@ -133,15 +105,6 @@ async def ask(question: str, previous: dict | None = None) -> AsyncIterator[dict
         f"Result ({len(result.rows)} rows{', truncated' if result.truncated or len(result.rows) > ANSWER_ROWS else ''}):\n"
         f"{json.dumps(rows_for_model, default=str)}"
     )
-    async with get_client().beta.messages.stream(
-        model=MODEL,
-        max_tokens=1024,
-        system=ANSWER_SYSTEM,
-        messages=[{"role": "user", "content": prompt}],
-        output_config={"effort": "low"},
-        betas=[FALLBACK_BETA],
-        fallbacks="default",
-    ) as stream:
-        async for text in stream.text_stream:
-            yield {"type": "answer", "text": text}
+    async for text in get_llm().stream(ANSWER_SYSTEM, prompt):
+        yield {"type": "answer", "text": text}
     yield {"type": "done"}

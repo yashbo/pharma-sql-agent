@@ -60,7 +60,7 @@
   <section class="how">
     <strong>How it works</strong>
     <ol>
-      <li><b>Plan:</b> Claude classifies the intent (data question, schema question, or off-topic) and writes one SQLite SELECT, using a hand-written schema guide and few-shot examples.</li>
+      <li><b>Plan:</b> an open-weight LLM (gpt-oss-120b on Groq) classifies the intent (data question, schema question, or off-topic) and writes one SQLite SELECT as strict JSON, using a hand-written schema guide and few-shot examples.</li>
       <li><b>Guard:</b> the SQL is parsed with sqlglot and rejected unless it is a single SELECT over the 5 known tables. A row limit is added, and the database is opened read-only with an engine-level authorizer.</li>
       <li><b>Run and repair:</b> the query runs with a 5-second timeout. If it fails, the error goes back to the model once for a fix.</li>
       <li><b>Answer:</b> a second call writes the answer from the returned rows only, and the SQL and rows stay visible so you can check them.</li>

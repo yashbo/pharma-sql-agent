@@ -11,13 +11,13 @@ Text-to-SQL assistants fail in three ways: the SQL is wrong, the SQL is unsafe, 
 
 | Stage | What happens | Guards against |
 |---|---|---|
-| **Plan** | One structured-output call returns `{intent, reasoning, sql, reply}`. A hand-written schema guide with column meanings, matching tips and few-shot examples sits in a prompt-cached system prompt. | Off-topic questions and wrong joins |
+| **Plan** | One strict structured-output call returns `{intent, reasoning, sql, reply}`. A hand-written schema guide with column meanings, matching tips and few-shot examples sits in a prompt-cached system prompt. | Off-topic questions and wrong joins |
 | **Guard** | `sqlglot` parses the SQL. It must be one `SELECT` / CTE over the 5 known tables, with no DML, DDL, `PRAGMA` or `ATTACH`. A `LIMIT` is added. | Prompt-injected or destructive SQL |
 | **Run** | SQLite opened with `mode=ro`, plus an engine-level authorizer that only allows reads, a 5 s timeout and a 200-row cap. | Anything the guard misses, and runaway queries |
 | **Repair** | If the SQL fails the guard or errors, the error goes back to the model once. | Typos in column names, dialect slips |
 | **Answer** | A second, streamed call sees only the question, the SQL and the rows, and is told to use no other facts. | Hallucinated numbers |
 
-Model: Claude (`claude-opus-5-5`) at low effort for fast replies, with server-side refusal fallbacks. Per-IP and daily rate limits keep a public demo affordable.
+**Models (free by default):** the LLM layer (`app/llm.py`) is pluggable. The default is Groq's free tier: `openai/gpt-oss-120b` plans with strict JSON-schema output, and `openai/gpt-oss-20b` streams the answer. Set `LLM_PROVIDER=anthropic` to use Claude instead. Per-IP and daily limits keep the demo inside the free quota.
 
 ## Data
 
@@ -40,20 +40,21 @@ All are US government public-domain data. The raw files are in `raw/`, and `scri
 ```bash
 pip install -r requirements-dev.txt
 python scripts/build_db.py
-cp .env.example .env            # add ANTHROPIC_API_KEY
+cp .env.example .env            # add a free GROQ_API_KEY from console.groq.com
 uvicorn app.main:app --reload   # http://localhost:8000
 pytest                          # no API key needed: the LLM is faked in tests
-python -m evals.run_eval        # needs a key, costs a few cents
+python -m evals.run_eval        # needs a key; free on Groq
 ```
 
 ## Deploy
 
-One free Render service: **New > Blueprint** on this repo (it reads `render.yaml`), then paste `ANTHROPIC_API_KEY`. The Docker build creates the database.
+One free Render service: **New > Blueprint** on this repo (it reads `render.yaml`), then paste a free `GROQ_API_KEY` from [console.groq.com/keys](https://console.groq.com/keys). The Docker build creates the database.
 
 ## Layout
 
 ```
 app/agent.py      pipeline: plan -> guard -> run -> repair -> answer
+app/llm.py        providers: Groq (free, default) or Anthropic
 app/sql_guard.py  static SQL checks (sqlglot)
 app/db.py         read-only SQLite with authorizer, timeout, row cap
 app/schema.py     schema guide + few-shot examples for the model

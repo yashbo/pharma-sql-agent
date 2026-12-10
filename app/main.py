@@ -1,15 +1,13 @@
 import json
 import logging
-import os
 from pathlib import Path
 
-import anthropic
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ratelimit
+from . import llm, ratelimit
 from .agent import ask
 from .schema import SCHEMA_DOC
 
@@ -65,17 +63,17 @@ async def ask_endpoint(req: AskRequest, request: Request):
         return JSONResponse({"detail": why}, status_code=429)
 
     async def events():
-        if not os.getenv("ANTHROPIC_API_KEY"):
+        if not llm.has_key():
             yield json.dumps({"type": "error", "message": "The demo isn't configured with an API key yet."}) + "\n"
             return
         try:
             async for event in ask(req.question, req.previous.model_dump() if req.previous else None):
                 yield json.dumps(event, default=str) + "\n"
-        except anthropic.AuthenticationError:
+        except llm.BadKey:
             log.exception("authentication failed")
             yield json.dumps({"type": "error", "message": "The demo's API key was rejected."}) + "\n"
-        except anthropic.RateLimitError:
-            yield json.dumps({"type": "error", "message": "The model is busy. Please retry in a minute."}) + "\n"
+        except llm.RateLimited:
+            yield json.dumps({"type": "error", "message": "The free model quota is used up for now. Please retry in a minute (or tomorrow)."}) + "\n"
         except Exception:
             log.exception("ask failed")
             yield json.dumps({"type": "error", "message": "Something went wrong reaching the model. Please retry."}) + "\n"

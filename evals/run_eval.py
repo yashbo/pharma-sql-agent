@@ -3,7 +3,7 @@
 Rows are compared as sets of value-multisets (column names and column order are ignored,
 numbers rounded), which is the usual text-to-SQL execution-match metric.
 
-Run: ANTHROPIC_API_KEY=... python -m evals.run_eval   (costs a few cents)
+Run: GROQ_API_KEY=... python -m evals.run_eval   (free tier; runs sequentially to stay under rate limits)
 """
 
 import asyncio
@@ -43,7 +43,7 @@ async def evaluate(case: dict) -> dict:
 
 async def main() -> int:
     cases = [json.loads(line) for line in (HERE / "questions.jsonl").read_text().splitlines() if line.strip()]
-    results = await asyncio.gather(*(evaluate(c) for c in cases))
+    results = [await evaluate(c) for c in cases]
     for r in results:
         print(("PASS " if r["pass"] else "FAIL ") + r["id"] + ("" if r["pass"] else f"\n     {r.get('error') or r['sql']}"))
     passed = sum(r["pass"] for r in results)

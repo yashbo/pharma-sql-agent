@@ -4,8 +4,8 @@ import os
 import time
 from collections import defaultdict, deque
 
-PER_IP_PER_HOUR = int(os.getenv("RATE_LIMIT_PER_HOUR", "20"))
-GLOBAL_PER_DAY = int(os.getenv("GLOBAL_LIMIT_PER_DAY", "300"))
+PER_IP_PER_HOUR = int(os.getenv("RATE_LIMIT_PER_HOUR", "10"))
+GLOBAL_PER_DAY = int(os.getenv("GLOBAL_LIMIT_PER_DAY", "60"))
 
 _hits: dict[str, deque] = defaultdict(deque)
 _day = {"start": time.time(), "count": 0}

@@ -1,5 +1,6 @@
 fastapi>=0.115
 uvicorn[standard]>=0.32
-anthropic>=2.19
+groq>=1.7
+anthropic>=2.19  # optional: LLM_PROVIDER=anthropic
 pydantic>=2.9
 sqlglot>=30
